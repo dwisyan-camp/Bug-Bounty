@@ -3,6 +3,7 @@
 // Each is a 1440×1100 JPEG, its quality searched so the file lands in 300–350 KB as the rules advise.
 //
 //   node scripts/shoot.mjs out        (out/ holds data.js and dashboard/ from a main.ts run)
+// The committed PNGs were then recompressed losslessly (oxipng level 6 + Zopfli, pixel-identical), then main.ts re-run.
 
 import { createRequire } from 'node:module';
 import { mkdirSync, writeFileSync, readdirSync, unlinkSync } from 'node:fs';
