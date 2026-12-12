@@ -79,7 +79,7 @@ writeFileSync(join(out, 'dossier.json'), buildDossier(out, DOSSIER_CAPS));
 
 process.stdout.write(
   `token radar: ${snapshot.protocols.length} protocols read; board of ${board.length} rows ` +
-    `(${radar.watchlist_size} watchlist, ${radar.early_size} early), ${radar.live_size} traded tokens used as comparables, ` +
+    `(${radar.watchlist_size} watchlist, ${radar.early_size} early); size curve fit on ${radar.model.n} traded tokens, LOO error ×${radar.model.checks.find((c) => c.key === radar.model.key)!.median_error_x}; ` +
     `${radar.set_aside.length} set aside\ntoken radar: wrote board.json, data.js, dashboard/ (${pages.length} files), ` +
     `screenshots/ (${shots.length}) and dossier.json to ${out}\n`,
 );

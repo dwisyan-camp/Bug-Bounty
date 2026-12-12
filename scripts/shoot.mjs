@@ -1,6 +1,6 @@
 // Dev tool, not run by the grader: renders the built dashboard in headless Chromium and writes the three
 // screenshots the bounty asks for (board, a protocol's detail view, a filtered view) into screenshots/.
-// Each is a 1440×900 JPEG, its quality searched so the file lands in 300–350 KB as the rules advise.
+// Each is a 1440×1100 JPEG, its quality searched so the file lands in 300–350 KB as the rules advise.
 //
 //   node scripts/shoot.mjs out        (out/ holds data.js and dashboard/ from a main.ts run)
 
@@ -24,7 +24,7 @@ mkdirSync(dest, { recursive: true });
 for (const f of readdirSync(dest)) if (/\.(png|jpe?g)$/i.test(f)) unlinkSync(join(dest, f));
 
 const browser = await chromium.launch();
-const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+const page = await browser.newPage({ viewport: { width: 1440, height: 1100 }, deviceScaleFactor: 1 });
 const errors = [];
 page.on('pageerror', (e) => errors.push(String(e)));
 page.on('request', (r) => { if (!r.url().startsWith('file:')) errors.push(`network request: ${r.url()}`); });

@@ -127,3 +127,15 @@ td.rank { color: var(--faint); font-family: var(--num); width: 36px; }
 .formula { font: 15px var(--num); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: var(--s3) var(--s4); color: var(--amber); }
 .method p { max-width: 820px; color: #c3c9da; }
 .empty { padding: var(--s6); text-align: center; color: var(--mute); }
+.mcard { border-top: 1px solid var(--line); padding-top: var(--s4); }
+.mcard h3 { margin-bottom: var(--s2); }
+.mcard a { color: var(--blue); text-decoration: none; }
+.scatter { width: 100%; height: auto; display: block; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
+.scatter .diag { stroke: var(--amber); stroke-width: 1; stroke-dasharray: 3 3; }
+.scatter .b2 { fill: rgba(242, 179, 61, 0.08); }
+.scatter .hit { fill: var(--teal); }
+.scatter .miss { fill: var(--coral); opacity: 0.7; }
+.mstats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: var(--s2); }
+.mstats div { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px; text-align: center; }
+.mstats b { display: block; font: 600 14px var(--num); color: var(--amber); }
+.mstats span { font-size: 10.5px; color: var(--mute); }

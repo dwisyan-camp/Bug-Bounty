@@ -7,6 +7,8 @@
   if (!R) { view.innerHTML = '<p class="empty">No data.js beside the dashboard: run <code>node main.ts</code> first.</p>'; return; }
 
   var rows = R.rows;
+  var M = R.model;
+  var BEST = M.checks.filter(function (c) { return c.key === M.key; })[0];
   var bySlug = {};
   rows.forEach(function (r) { bySlug[r.slug] = r; });
 
@@ -61,9 +63,31 @@
       ['', rows.length, 'pre-token protocols ranked'],
       ['', covered + ' / ' + R.watchlist_size, 'house watchlist covered'],
       ['', R.early_size, 'early picks beyond the watchlist'],
-      ['', R.live_size, 'traded tokens used as comparables'],
+      ['', '×' + BEST.median_error_x.toFixed(2), 'out-of-sample error, ' + M.n + ' traded tokens'],
     ];
     document.getElementById('kpis').innerHTML = k.map(function (x) { return '<div class="kpi ' + x[0] + '"><b>' + x[1] + '</b><span>' + x[2] + '</span></div>'; }).join('');
+  }
+
+
+  // ---------------------------------------------------------------- model check: leave-one-out scatter
+  function scatter(w, h) {
+    var all = [];
+    M.loo.forEach(function (l) { all.push(Math.log(l.actual), Math.log(l.predicted)); });
+    var lo = Math.min.apply(null, all) - 0.3, hi = Math.max.apply(null, all) + 0.3, pad = 6, L = Math.exp(lo), H = Math.exp(hi);
+    function sx(v) { return pad + (Math.log(v) - lo) / (hi - lo) * (w - 2 * pad); }
+    function sy(v) { return h - pad - (Math.log(v) - lo) / (hi - lo) * (h - 2 * pad); }
+    var dots = M.loo.map(function (l) {
+      var off = Math.abs(Math.log(l.predicted / l.actual)) <= Math.LN2;
+      return '<circle cx="' + sx(l.predicted).toFixed(1) + '" cy="' + sy(l.actual).toFixed(1) + '" r="2.4" class="' + (off ? 'hit' : 'miss') + '"><title>' + esc(l.name) + ': predicted ' + money(l.predicted) + ', actual ' + money(l.actual) + '</title></circle>';
+    }).join('');
+    var band = 'M' + sx(L) + ' ' + sy(2 * L) + ' L' + sx(H / 2) + ' ' + sy(H) + ' L' + sx(H) + ' ' + sy(H) + ' L' + sx(H) + ' ' + sy(H / 2) + ' L' + sx(2 * L) + ' ' + sy(L) + ' L' + sx(L) + ' ' + sy(L) + 'Z';
+    return '<svg class="scatter" viewBox="0 0 ' + w + ' ' + h + '" role="img" aria-label="Leave-one-out predicted versus actual market cap"><path class="b2" d="' + band + '"/><line x1="' + sx(L) + '" y1="' + sy(L) + '" x2="' + sx(H) + '" y2="' + sy(H) + '" class="diag"/>' + dots + '</svg>';
+  }
+  function modelCard() {
+    return '<div class="mcard"><h3>Model check</h3>' + scatter(204, 150) +
+      '<p class="note">Each dot is a traded token priced by a fit on the other ' + (M.n - 1) + ' (x: predicted, y: actual market cap, log scale; band = within 2×).</p>' +
+      '<div class="mstats"><div><b>×' + BEST.median_error_x.toFixed(2) + '</b><span>median error</span></div><div><b>' + Math.round(BEST.within_2x * 100) + '%</b><span>within 2×</span></div><div><b>' + BEST.spearman.toFixed(2) + '</b><span>rank ρ</span></div></div>' +
+      '<p class="note">Chosen: ' + esc(M.label) + ', mcap ∝ TVL<sup>' + M.elasticity.toFixed(2) + '</sup>. <a href="#/method">Compare models →</a></p></div>';
   }
 
   // ---------------------------------------------------------------- board
@@ -116,7 +140,7 @@
       '<div><h3>Chain</h3><select data-set="chain">' + options(CHAINS, st.chain, 'All chains') + '</select></div>' +
       '<div><h3>Minimum TVL</h3>' + chipRow('min', st.min, [['0', 'Any'], ['25', '$25M'], ['50', '$50M'], ['100', '$100M'], ['250', '$250M']]) + '</div>' +
       '<div><h3>7-day TVL</h3>' + chipRow('dir', st.dir, [['any', 'Any'], ['up', 'Rising'], ['down', 'Falling']]) + '</div>' +
-      '<button class="reset" data-reset>Reset filters</button></aside>' +
+      '<button class="reset" data-reset>Reset filters</button>' + modelCard() + '</aside>' +
       '<section class="tablewrap"><div class="tablehead"><h2>Pre-token protocols by implied value</h2><span class="count">' + list.length + ' of ' + rows.length + ' shown · ' + money(sumV) + ' implied</span></div>';
     if (!list.length) html += '<p class="empty">No protocol matches these filters.</p>';
     else {
@@ -175,12 +199,12 @@
       '<div class="meta">' + esc(r.category) + ' · TVL ' + money(r.tvl_usd) + ' · 7d ' + pct(r.change_7d) + ' · tracked since ' + (r.listed_at || 'unknown') + ' · ' + esc(r.reason) + '</div></div>' +
       '<div class="bigval"><b>' + money(r.implied_value_usd) + '</b><span>implied value · band ' + money(r.low_usd) + ' – ' + money(r.high_usd) + ' · ×' + r.value_per_tvl.toFixed(2) + ' TVL</span></div></div>' +
       '<div class="grid2"><div><div class="card"><h3>How the value is built</h3>' + facts +
-      '<p class="note">Band: the same build at the category\'s 25th and 75th percentile multiples. ' + r.peers + ' traded peer' + (r.peers === 1 ? '' : 's') + ' in ' + esc(r.category) + '.</p>' +
+      '<p class="note">Band: the same build at the fit\'s 25th and 75th percentile residuals (×' + Math.exp(M.q25).toFixed(2) + ' to ×' + Math.exp(M.q75).toFixed(2) + '). ' + r.peers + ' traded peer' + (r.peers === 1 ? '' : 's') + ' in ' + esc(r.category) + '.</p>' +
       '<div class="chain">' + r.chains.slice(0, 18).map(function (c) { return '<span>' + esc(c) + '</span>'; }).join('') + (r.chains.length > 18 ? '<span>+' + (r.chains.length - 18) + ' more</span>' : '') + '</div></div>' +
       '<div class="card" style="margin-top:16px"><h3>Traded peers in ' + esc(r.category) + '</h3>' +
       (peers.length ? '<table class="peers"><thead><tr><th class="l">Token</th><th>TVL</th><th>Market cap</th><th>Mcap / TVL</th></tr></thead><tbody>' + peers.map(function (l) {
         return '<tr><td class="l">' + esc(l.name) + (l.symbol ? ' <span class="pcat">' + esc(l.symbol) + '</span>' : '') + '</td><td class="num">' + money(l.tvl_usd) + '</td><td class="num">' + money(l.mcap_usd) + '</td><td class="num">×' + l.ratio.toFixed(2) + '</td></tr>';
-      }).join('') + '</tbody></table>' : '<p class="note">No traded token in this category records a market cap: the all-category multiple ×' + R.global_multiple.mid.toFixed(2) + ' applies.</p>') + '</div></div>' +
+      }).join('') + '</tbody></table>' : '<p class="note">No traded token in this category records a market cap: the size curve alone prices it.</p>') + '</div></div>' +
       '<div class="card"><h3>Farm plan · ' + esc(p.action) + ' on ' + esc(p.chain) + '</h3>' +
       '<div class="totals"><div><b>' + money(p.ticket_usd) + '</b><span>ticket</span></div><div><b>' + money(p.total_cost_usd) + '</b><span>all-in gas</span></div><div><b>' + p.hold_days + ' d</b><span>hold</span></div><div><b class="val">' + money(p.est_airdrop_usd) + '</b><span>model drop estimate</span></div></div>' +
       '<ol class="steps">' + steps + '</ol><p class="note">Gas at ~' + money(p.gas_per_tx) + ' per transaction on ' + esc(p.chain) + '. Ticket keeps gas under 1% of the deposit and the position under 0.05% of TVL.</p></div></div>' +
@@ -193,11 +217,12 @@
     return '<section class="tablewrap"><div class="tablehead"><h2>' + title + '</h2><span class="count">' + sub + '</span></div><table><thead><tr>' +
       head.map(function (h) { return '<th class="' + h[1] + '">' + h[0] + '</th>'; }).join('') + '</tr></thead><tbody>' + body + '</tbody></table></section>';
   }
+  function miss(p, a) { var x = p / a; return '<span class="' + (Math.abs(Math.log(x)) <= Math.LN2 ? 'up' : 'down') + '">' + (x >= 1 ? '×' + x.toFixed(1) + ' high' : '×' + (1 / x).toFixed(1) + ' low') + '</span>'; }
   function trades() {
-    view.innerHTML = simpleTable('Tokens that already trade', R.live.length + ' protocols record a token · kept off the board, used to price it',
-      [['Protocol', 'l'], ['Category', 'l'], ['Symbol', 'l'], ['TVL', ''], ['Market cap', ''], ['Mcap / TVL', '']],
+    view.innerHTML = simpleTable('Tokens that already trade', R.live.length + ' protocols record a token · kept off the board; the ' + M.n + ' with a market cap train the size curve',
+      [['Protocol', 'l'], ['Category', 'l'], ['Symbol', 'l'], ['TVL', ''], ['Market cap', ''], ['Mcap / TVL', ''], ['Model, out of sample', ''], ['Miss', '']],
       R.live.slice(0, 250).map(function (l) {
-        return '<tr><td class="l pname">' + esc(l.name) + '</td><td class="l pcat">' + esc(l.category) + '</td><td class="l">' + badge('trades') + ' ' + esc(l.symbol || '') + '</td><td class="num">' + money(l.tvl_usd) + '</td><td class="num">' + money(l.mcap_usd) + '</td><td class="num">' + (l.ratio === null ? '–' : '×' + l.ratio.toFixed(2)) + '</td></tr>';
+        return '<tr><td class="l pname">' + esc(l.name) + '</td><td class="l pcat">' + esc(l.category) + '</td><td class="l">' + badge('trades') + ' ' + esc(l.symbol || '') + '</td><td class="num">' + money(l.tvl_usd) + '</td><td class="num">' + money(l.mcap_usd) + '</td><td class="num">' + (l.ratio === null ? '–' : '×' + l.ratio.toFixed(2)) + '</td><td class="num val">' + (l.predicted === null ? '–' : money(l.predicted)) + '</td><td class="num">' + (l.predicted === null ? '–' : miss(l.predicted, l.mcap_usd)) + '</td></tr>';
       }).join(''));
   }
   function aside() {
@@ -208,13 +233,14 @@
       }).join(''));
   }
   function method() {
-    var g = R.global_multiple;
-    view.innerHTML = '<div class="method"><div class="card"><h3>The value model</h3><div class="formula">implied value = TVL × category multiple × growth × track record × reach</div>' +
-      '<p><b>Category multiple</b>: the median market cap / TVL of the ' + g.n + ' traded tokens in this snapshot that record a market cap, by DefiLlama category, in log space, shrunk toward the all-category median (×' + g.mid.toFixed(2) + ') with four pseudo-peers, so a category with one traded token does not set its own price. <b>Growth</b>: 1 + half the seven-day TVL change, held within ×0.55 and ×1.6. <b>Track record</b>: months tracked with no token on a log curve, ×0.6 when new up to ×1.25 at three years. <b>Reach</b>: 1 + 0.06 × log₂(chains). The band repeats the build at the category\'s 25th and 75th percentile multiples.</p>' +
-      '<p><b>Which protocols</b>: every protocol on the house watchlist, plus every protocol over $5M TVL that records no token and is not a bridge, CEX, liquid-staking or restaked wrapper, a later version, a wrapped or staked product, an exchange-branded product, or a product whose name opens with the same word as a protocol whose token trades. <b>Est. drop per $1k</b>: ' + Math.round(R.airdrop_share * 100) + '% of the implied value, shared pro rata over today\'s TVL.</p>' +
+    view.innerHTML = '<div class="method"><div class="card"><h3>The value model</h3><div class="formula">implied value = TVL × size curve × category tilt × growth × track record × reach</div>' +
+      '<p><b>Size curve</b>: every traded token in the snapshot that records a market cap (' + M.n + ') is a point, ln(TVL) against ln(market cap / TVL). A Huber regression (robust to the few tokens priced at 100× their TVL) gives ln multiple = ' + M.a.toFixed(2) + ' ' + (M.b < 0 ? '−' : '+') + ' ' + Math.abs(M.b).toFixed(3) + ' · ln TVL: market cap grows as TVL<sup>' + M.elasticity.toFixed(2) + '</sup>, so a $10M protocol earns a far larger multiple than a $2B one. <b>Category tilt</b>: the median residual of a category\'s traded peers, shrunk toward ×1 with four pseudo-peers; used only when it wins the test below. <b>Growth</b>: 1 + half the seven-day TVL change, within ×0.55 and ×1.6. <b>Track record</b>: months tracked with no token, ×0.6 when new up to ×1.25 at three years. <b>Reach</b>: 1 + 0.06 × log₂(chains).</p>' +
+      '<p><b>How the model was chosen</b>: four candidates are each scored leave-one-out, every traded token priced by a fit on all the others, and the smallest median error wins, at run time, from the snapshot alone. The band is the winning fit\'s 25th to 75th percentile residual (×' + Math.exp(M.q25).toFixed(2) + ' to ×' + Math.exp(M.q75).toFixed(2) + ').</p>' +
+      '<p><b>Which protocols</b>: every protocol on the house watchlist, plus every protocol over $5M TVL that records no token and is not a bridge, CEX, liquid-staking or restaked wrapper, a later version, a wrapped or staked product, an exchange-branded product, or a product whose name opens with the same word as a protocol whose token trades. <b>Est. drop per $1k</b>: ' + Math.round(R.airdrop_share * 100) + '% of the implied value shared pro rata over today\'s TVL.</p>' +
       '<p class="note">Source: ' + esc(R.source) + '. No name is hardcoded: every number comes from the snapshot.</p></div>' +
-      '<div style="margin-top:16px">' + simpleTable('Category multiples learned from traded tokens', R.multiples.length + ' categories', [['Category', 'l'], ['Traded peers', ''], ['Low (p25)', ''], ['Mid', ''], ['High (p75)', '']],
-        R.multiples.map(function (m) { return '<tr><td class="l">' + esc(m.category) + '</td><td class="num">' + m.n + '</td><td class="num">×' + m.low.toFixed(2) + '</td><td class="num val">×' + m.mid.toFixed(2) + '</td><td class="num">×' + m.high.toFixed(2) + '</td></tr>'; }).join('')) + '</div></div>';
+      '<div class="grid2" style="margin-top:16px"><div>' + simpleTable('Leave-one-out test on ' + M.n + ' traded tokens', 'lower error wins', [['Model', 'l'], ['Median error', ''], ['Within 2×', ''], ['Rank ρ', '']],
+        M.checks.map(function (c) { var on = c.key === M.key; return '<tr><td class="l">' + (on ? '<span class="badge watchlist">chosen</span> ' : '') + esc(c.label) + '</td><td class="num' + (on ? ' val' : '') + '">×' + c.median_error_x.toFixed(2) + '</td><td class="num">' + Math.round(c.within_2x * 100) + '%</td><td class="num">' + c.spearman.toFixed(2) + '</td></tr>'; }).join('')) +
+      '</div><div class="card"><h3>Predicted vs actual market cap</h3>' + scatter(520, 300) + '<p class="note">Out-of-sample: each token priced without itself. Teal dots land within 2× of their market cap.</p></div></div></div>';
   }
 
   // ---------------------------------------------------------------- render

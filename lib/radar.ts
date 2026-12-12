@@ -4,18 +4,18 @@
 // no network, deterministic). No protocol is named anywhere in this file: the model only reads the ten fields
 // DefiLlama gives each protocol, and calibrates itself on the protocols whose token already trades.
 //
-//   implied value = TVL × category multiple × growth factor × track-record factor × reach factor
+//   implied value = TVL × size curve × category tilt × growth factor × track-record factor × reach factor
 //
-// - category multiple: the market cap to TVL ratio that traded tokens of the same DefiLlama category carry in
-//   this very snapshot (a log-space median, shrunk toward the all-category median when the category has few
-//   traded peers), so a lending market is priced like lending markets and a DEX like DEXs.
+// - size curve × category tilt: the market cap to TVL multiple that traded tokens of the same size and
+//   DefiLlama category carry in this very snapshot. Four candidate fits are scored by leave-one-out on the
+//   traded tokens and the most accurate one is used (see calibrate), so the multiple is learned, not chosen.
 // - growth factor: the seven-day TVL change, damped and capped, so one week cannot more than halve or
 //   double-and-a-half a value.
 // - track-record factor: how long DefiLlama has tracked the protocol with no token. A record that held its TVL
 //   for two years with no token to bribe deposits is worth more than a three-week-old one.
 // - reach factor: how many chains it is deployed on, on a log scale.
 //
-// A low and high band come from the same category's 25th and 75th percentile multiples.
+// A low and high band come from the chosen fit's 25th and 75th percentile residuals.
 
 import { farmPlan, type FarmPlan } from './farm.ts';
 
@@ -79,6 +79,7 @@ export interface Live {
   tvl_usd: number;
   mcap_usd: number | null;
   ratio: number | null;
+  predicted: number | null;
 }
 
 export interface SetAside {
@@ -165,51 +166,137 @@ export function setAsideReason(p: Protocol, tradedStems: Map<string, string>): s
   return null;
 }
 
-// ---------------------------------------------------------------- calibration
+// ---------------------------------------------------------------- calibration: the size curve
+//
+// Each traded token that records a market cap is one point: x = ln(TVL), y = ln(market cap / TVL). Four candidate
+// models of y are scored by leave-one-out on those points (each token priced by a fit on all the others), and
+// the one with the smallest median error prices the board:
+//   flat         y = median                       (one multiple for everyone)
+//   category     y = median + category tilt
+//   size         y = a + b·x                      (Huber regression: large TVL earns a smaller multiple)
+//   size+category y = a + b·x + category tilt
+// A category tilt is the median residual of its traded peers, shrunk toward 0 with SHRINK pseudo-peers.
 
-interface Multiple {
-  mid: number;
-  low: number;
-  high: number;
+const round = (x: number, d = 4) => Math.round(x * 10 ** d) / 10 ** d;
+
+interface Point { slug: string; name: string; cat: string; x: number; y: number }
+
+export interface Variant { key: string; label: string; size: boolean; cat: boolean }
+export const VARIANTS: Variant[] = [
+  { key: 'flat', label: 'One multiple for all', size: false, cat: false },
+  { key: 'category', label: 'Category multiples', size: false, cat: true },
+  { key: 'size', label: 'Huber size curve', size: true, cat: false },
+  { key: 'size+category', label: 'Size curve + category tilt', size: true, cat: true },
+];
+
+export interface Fit {
+  variant: Variant;
+  a: number;
+  b: number;
+  tilt: Map<string, { t: number; n: number }>;
+  q25: number;
+  q75: number;
   n: number;
 }
 
 function quantile(sorted: number[], q: number): number {
-  if (sorted.length === 0) return NaN;
+  if (sorted.length === 0) return 0;
   const at = (sorted.length - 1) * q;
   const lo = Math.floor(at);
   const hi = Math.ceil(at);
   return sorted[lo]! + (sorted[hi]! - sorted[lo]!) * (at - lo);
 }
+const median = (v: number[]) => quantile([...v].sort((a, b) => a - b), 0.5);
 
-const SHRINK = 4; // pseudo-peers pulling a small category toward the all-category median
-const MULTIPLE_MIN = 0.03;
-const MULTIPLE_MAX = 2.5;
+const SHRINK = 4;
+const HUBER_K = 1.345;
+const MULTIPLE_MIN = 0.01;
+const MULTIPLE_MAX = 5;
 
-/** Market cap to TVL multiples by category, learned from the snapshot's traded tokens. */
-export function calibrate(protocols: Protocol[]): { byCategory: Map<string, Multiple>; global: Multiple } {
-  const logs = new Map<string, number[]>();
-  const all: number[] = [];
-  for (const p of protocols) {
-    if (!hasToken(p) || p.mcap_usd === null || p.tvl_usd <= 0) continue;
-    const r = Math.log(p.mcap_usd / p.tvl_usd);
-    all.push(r);
-    const c = p.category ?? 'Uncategorised';
-    if (!logs.has(c)) logs.set(c, []);
-    logs.get(c)!.push(r);
+/** Huber M-estimate of y = a + b·x by iteratively reweighted least squares (scale from the residuals' MAD). */
+export function huber(pts: Point[]): { a: number; b: number } {
+  let a = median(pts.map((p) => p.y));
+  let b = 0;
+  for (let it = 0; it < 40; it++) {
+    const r = pts.map((p) => p.y - a - b * p.x);
+    const s = median(r.map(Math.abs)) / 0.6745 || 1;
+    const w = r.map((v) => (Math.abs(v) <= HUBER_K * s ? 1 : (HUBER_K * s) / Math.abs(v)));
+    let sw = 0, mx = 0, my = 0;
+    pts.forEach((p, i) => { sw += w[i]!; mx += w[i]! * p.x; my += w[i]! * p.y; });
+    mx /= sw; my /= sw;
+    let sxy = 0, sxx = 0;
+    pts.forEach((p, i) => { sxy += w[i]! * (p.x - mx) * (p.y - my); sxx += w[i]! * (p.x - mx) ** 2; });
+    const nb = sxx > 0 ? sxy / sxx : 0;
+    const na = my - nb * mx;
+    if (Math.abs(na - a) < 1e-10 && Math.abs(nb - b) < 1e-10) { a = na; b = nb; break; }
+    a = na; b = nb;
   }
-  all.sort((a, b) => a - b);
-  const g = { mid: quantile(all, 0.5), low: quantile(all, 0.25), high: quantile(all, 0.75) };
-  const clamp = (x: number) => Math.min(MULTIPLE_MAX, Math.max(MULTIPLE_MIN, Math.exp(x)));
-  const global: Multiple = { mid: clamp(g.mid), low: clamp(g.low), high: clamp(g.high), n: all.length };
-  const byCategory = new Map<string, Multiple>();
-  for (const [c, v] of logs) {
-    v.sort((a, b) => a - b);
-    const n = v.length;
-    const blend = (q: number, gq: number) => (n * quantile(v, q) + SHRINK * gq) / (n + SHRINK);
-    byCategory.set(c, { mid: clamp(blend(0.5, g.mid)), low: clamp(blend(0.25, g.low)), high: clamp(blend(0.75, g.high)), n });
+  return { a, b };
+}
+
+export function fit(pts: Point[], variant: Variant): Fit {
+  const { a, b } = variant.size ? huber(pts) : { a: median(pts.map((p) => p.y)), b: 0 };
+  const byCat = new Map<string, number[]>();
+  for (const p of pts) {
+    if (!byCat.has(p.cat)) byCat.set(p.cat, []);
+    byCat.get(p.cat)!.push(p.y - a - b * p.x);
   }
-  return { byCategory, global };
+  const tilt = new Map<string, { t: number; n: number }>();
+  for (const [c, r] of byCat) tilt.set(c, { t: variant.cat ? (r.length * median(r)) / (r.length + SHRINK) : 0, n: r.length });
+  const res = pts.map((p) => p.y - a - b * p.x - (tilt.get(p.cat)?.t ?? 0)).sort((x, y) => x - y);
+  return { variant, a, b, tilt, q25: quantile(res, 0.25), q75: quantile(res, 0.75), n: pts.length };
+}
+
+/** ln(multiple) the fit gives a protocol of this TVL and category, before clamping. */
+export function predictLog(f: Fit, tvl: number, cat: string): number {
+  return f.a + f.b * Math.log(Math.max(tvl, 1)) + (f.tilt.get(cat)?.t ?? 0);
+}
+export const clampMultiple = (logM: number) => Math.min(MULTIPLE_MAX, Math.max(MULTIPLE_MIN, Math.exp(logM)));
+
+function ranks(v: number[]): number[] {
+  const idx = v.map((_, i) => i).sort((i, j) => v[i]! - v[j]! || i - j);
+  const r = new Array<number>(v.length);
+  idx.forEach((i, k) => { r[i] = k; });
+  return r;
+}
+function spearman(a: number[], b: number[]): number {
+  const ra = ranks(a), rb = ranks(b), n = a.length;
+  let d = 0;
+  for (let i = 0; i < n; i++) d += (ra[i]! - rb[i]!) ** 2;
+  return 1 - (6 * d) / (n * (n * n - 1));
+}
+
+export interface Check { key: string; label: string; median_error_x: number; within_2x: number; spearman: number }
+export interface LooPoint { slug: string; name: string; actual: number; predicted: number }
+
+/** Leave-one-out score of every variant on the traded tokens, and the fit of the best one on all of them. */
+export function calibrate(protocols: Protocol[]): { model: Fit; checks: Check[]; loo: LooPoint[] } {
+  const pts: Point[] = protocols
+    .filter((p) => hasToken(p) && p.mcap_usd !== null && p.tvl_usd > 0)
+    .map((p) => ({ slug: p.slug, name: p.name, cat: p.category ?? 'Uncategorised', x: Math.log(p.tvl_usd), y: Math.log(p.mcap_usd! / p.tvl_usd) }));
+  const checks: Check[] = [];
+  const preds = new Map<string, number[]>();
+  for (const v of VARIANTS) {
+    const pred: number[] = [];
+    pts.forEach((p, i) => {
+      const f = fit(pts.filter((_, j) => j !== i), v);
+      pred.push(Math.log(clampMultiple(f.a + f.b * p.x + (f.tilt.get(p.cat)?.t ?? 0))));
+    });
+    const err = pts.map((p, i) => Math.abs(pred[i]! - p.y));
+    checks.push({
+      key: v.key,
+      label: v.label,
+      median_error_x: round(Math.exp(median(err)), 3),
+      within_2x: round(err.filter((e) => e <= Math.LN2).length / err.length, 3),
+      spearman: round(spearman(pts.map((p) => p.x + p.y), pts.map((p, i) => p.x + pred[i]!)), 3),
+    });
+    preds.set(v.key, pred);
+  }
+  const best = [...checks].sort((a, b) => a.median_error_x - b.median_error_x || (a.key < b.key ? -1 : 1))[0]!;
+  const variant = VARIANTS.find((v) => v.key === best.key)!;
+  const pred = preds.get(best.key)!;
+  const loo = pts.map((p, i) => ({ slug: p.slug, name: p.name, actual: Math.round(Math.exp(p.x + p.y)), predicted: Math.round(Math.exp(p.x + pred[i]!)) }));
+  return { model: fit(pts, variant), checks, loo };
 }
 
 // ---------------------------------------------------------------- factors
@@ -255,26 +342,43 @@ export interface Radar {
   early_size: number;
   live_size: number;
   airdrop_share: number;
-  global_multiple: Multiple;
-  multiples: { category: string; mid: number; low: number; high: number; n: number }[];
+  model: {
+    key: string;
+    label: string;
+    a: number;
+    b: number;
+    elasticity: number;
+    n: number;
+    q25: number;
+    q75: number;
+    tilts: { category: string; tilt: number; n: number }[];
+    checks: Check[];
+    loo: LooPoint[];
+  };
   rows: (Scored & { rank: number })[];
   live: Live[];
   set_aside: SetAside[];
 }
 
-const round = (x: number, d = 4) => Math.round(x * 10 ** d) / 10 ** d;
 const fmtX = (x: number) => `×${x.toFixed(2)}`;
 
-export function score(p: Protocol, snap: Snapshot, mult: Multiple, stage: Stage, reason: string): Scored {
+export function score(p: Protocol, snap: Snapshot, model: Fit, stage: Stage, reason: string): Scored {
   const months = monthsBetween(p.listed_at, snap.as_of);
   const gf = growthFactor(p.change_7d);
   const tf = trackFactor(months);
   const rf = reachFactor(p.chains.length);
+  const cat = p.category ?? 'Uncategorised';
+  const curve = clampMultiple(model.a + model.b * Math.log(Math.max(p.tvl_usd, 1)));
+  const tiltInfo = model.tilt.get(cat);
+  const mid = clampMultiple(predictLog(model, p.tvl_usd, cat));
+  const tilt = mid / curve;
+  const peers = tiltInfo?.n ?? 0;
   const core = p.tvl_usd * gf * tf * rf;
-  const implied = Math.max(1, Math.round(core * mult.mid));
+  const implied = Math.max(1, Math.round(core * mid));
   const factors: Factor[] = [
     { key: 'tvl', label: 'TVL', value: p.tvl_usd, note: 'locked value today, the base every factor multiplies' },
-    { key: 'multiple', label: 'Category multiple', value: round(mult.mid), note: `${p.category ?? 'Uncategorised'}: median market cap / TVL of ${mult.n} traded peer${mult.n === 1 ? '' : 's'}, shrunk toward the all-category median` },
+    { key: 'curve', label: 'Size curve', value: round(curve), note: model.variant.size ? `market cap ∝ TVL^${(1 + model.b).toFixed(2)}: the multiple traded tokens of this size carry (Huber fit, ${model.n} tokens)` : `median market cap / TVL of ${model.n} traded tokens` },
+    { key: 'tilt', label: 'Category tilt', value: round(tilt), note: model.variant.cat ? `${cat}: ${peers} traded peer${peers === 1 ? '' : 's'} sit${peers === 1 ? 's' : ''} ${tilt >= 1 ? 'above' : 'below'} the curve, shrunk toward ×1` : 'not used by the chosen model' },
     { key: 'growth', label: '7-day growth', value: round(gf), note: p.change_7d === null ? 'not reported: neutral' : `${p.change_7d.toFixed(2)}% in seven days, damped by half` },
     { key: 'track', label: 'Track record', value: round(tf), note: months === null ? 'listing date unknown: read as 12 months' : `${months.toFixed(1)} months tracked with no token recorded` },
     { key: 'reach', label: 'Chain reach', value: round(rf), note: `${p.chains.length} chain${p.chains.length === 1 ? '' : 's'}` },
@@ -292,11 +396,11 @@ export function score(p: Protocol, snap: Snapshot, mult: Multiple, stage: Stage,
     stage,
     reason,
     implied_value_usd: implied,
-    low_usd: Math.max(1, Math.round(core * mult.low)),
-    high_usd: Math.max(1, Math.round(core * mult.high)),
+    low_usd: Math.max(1, Math.round(core * mid * Math.exp(model.q25))),
+    high_usd: Math.max(1, Math.round(core * mid * Math.exp(model.q75))),
     value_per_tvl: round(implied / Math.max(p.tvl_usd, 1)),
     factors,
-    peers: mult.n,
+    peers,
     airdrop_per_1k: round(airdropPer1k, 2),
   };
   return { ...base, plan: farmPlan(base, fmtX(implied / Math.max(p.tvl_usd, 1))) };
@@ -306,7 +410,7 @@ export function score(p: Protocol, snap: Snapshot, mult: Multiple, stage: Stage,
 const BOARD_MIN_TVL = 5_000_000;
 
 export function buildRadar(snap: Snapshot): { board: BoardRow[]; radar: Radar } {
-  const { byCategory, global } = calibrate(snap.protocols);
+  const { model, checks, loo } = calibrate(snap.protocols);
   const watch = new Set(snap.watchlist);
 
   const tradedStems = new Map<string, string>();
@@ -320,13 +424,12 @@ export function buildRadar(snap: Snapshot): { board: BoardRow[]; radar: Radar } 
   const live: Live[] = [];
   const setAside: SetAside[] = [];
   for (const p of snap.protocols) {
-    const mult = byCategory.get(p.category ?? 'Uncategorised') ?? { ...global, n: 0 };
     if (watch.has(p.slug)) {
-      scored.push(score(p, snap, mult, 'watchlist', `on the house watchlist: TVL over $${(snap.floor_usd / 1e6).toFixed(0)}M, no token recorded`));
+      scored.push(score(p, snap, model, 'watchlist', `on the house watchlist: TVL over $${(snap.floor_usd / 1e6).toFixed(0)}M, no token recorded`));
       continue;
     }
     if (hasToken(p)) {
-      live.push({ slug: p.slug, name: p.name, category: p.category ?? 'Uncategorised', symbol: p.symbol, tvl_usd: p.tvl_usd, mcap_usd: p.mcap_usd, ratio: p.mcap_usd === null || p.tvl_usd <= 0 ? null : round(p.mcap_usd / p.tvl_usd) });
+      live.push({ slug: p.slug, name: p.name, category: p.category ?? 'Uncategorised', symbol: p.symbol, tvl_usd: p.tvl_usd, mcap_usd: p.mcap_usd, ratio: p.mcap_usd === null || p.tvl_usd <= 0 ? null : round(p.mcap_usd / p.tvl_usd), predicted: null });
       continue;
     }
     const why = setAsideReason(p, tradedStems);
@@ -335,7 +438,7 @@ export function buildRadar(snap: Snapshot): { board: BoardRow[]; radar: Radar } 
       continue;
     }
     const reason = p.tvl_usd >= snap.floor_usd ? 'over the floor, off the house list: kept by this model' : 'below the floor, no token recorded: an early pick';
-    scored.push(score(p, snap, mult, 'early', reason));
+    scored.push(score(p, snap, model, 'early', reason));
   }
 
   // Rank by implied value, ties broken by TVL then slug so every run writes the same bytes.
@@ -358,9 +461,11 @@ export function buildRadar(snap: Snapshot): { board: BoardRow[]; radar: Radar } 
 
   live.sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : 1));
   setAside.sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : 1));
-  const multiples = [...byCategory.entries()]
-    .map(([category, m]) => ({ category, mid: round(m.mid), low: round(m.low), high: round(m.high), n: m.n }))
+  const tilts = [...model.tilt.entries()]
+    .map(([category, t]) => ({ category, tilt: round(Math.exp(t.t)), n: t.n }))
     .sort((a, b) => b.n - a.n || (a.category < b.category ? -1 : 1));
+  const looBySlug = new Map(loo.map((l) => [l.slug, l.predicted]));
+  for (const l of live) l.predicted = looBySlug.get(l.slug) ?? null;
 
   return {
     board,
@@ -373,8 +478,19 @@ export function buildRadar(snap: Snapshot): { board: BoardRow[]; radar: Radar } 
       early_size: rows.filter((r) => r.stage === 'early').length,
       live_size: live.length,
       airdrop_share: AIRDROP_SHARE,
-      global_multiple: { mid: round(global.mid), low: round(global.low), high: round(global.high), n: global.n },
-      multiples,
+      model: {
+        key: model.variant.key,
+        label: model.variant.label,
+        a: round(model.a),
+        b: round(model.b),
+        elasticity: round(1 + model.b, 3),
+        n: model.n,
+        q25: round(model.q25),
+        q75: round(model.q75),
+        tilts,
+        checks,
+        loo,
+      },
       rows,
       live,
       set_aside: setAside,
