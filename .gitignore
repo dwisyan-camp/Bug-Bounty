@@ -1,0 +1,6 @@
+out/
+out2/
+input/
+node_modules/
+*.tar.gz
+.env

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Radar · pre-token protocols ranked by implied value</title>
+<link rel="stylesheet" href="radar.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="14"/><circle cx="16" cy="16" r="9"/><circle cx="16" cy="16" r="4"/><path d="M16 16 L28 9"/></svg>
+    <div><h1>Token Radar</h1><p id="sub">loading snapshot…</p></div>
+  </div>
+  <nav class="tabs" aria-label="Views">
+    <a href="#/board" data-tab="board">Board</a>
+    <a href="#/trades" data-tab="trades">Already trading</a>
+    <a href="#/aside" data-tab="aside">Set aside</a>
+    <a href="#/method" data-tab="method">Method</a>
+  </nav>
+</header>
+<section class="kpis" id="kpis" aria-label="Summary"></section>
+<main id="view" tabindex="-1"></main>
+<footer class="foot">Implied values are this radar's own estimate from the snapshot's figures, not a forecast that any token will launch. A protocol <em>records</em> no token on DefiLlama; that is not proof it has none.</footer>
+<script src="../data.js"></script>
+<script src="radar.js"></script>
+</body>
+</html>
